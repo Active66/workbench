@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react"
 import { cn } from "cn"
-import { CalendarCheck2Icon, ClockIcon, MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react"
+import {
+  CalendarCheck2Icon,
+  ClockIcon,
+  RotateCcwIcon,
+  TimerIcon,
+} from "lucide-react"
 import { Cell, Label, Pie, PieChart } from "recharts"
 
 import { Badge } from "@/components/ui/badge"
@@ -17,7 +22,6 @@ import {
 import {
   ChartContainer,
   ChartTooltip,
-  ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart"
 import {
@@ -34,7 +38,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import {
-  ENERGY_DEFAULT_MINUTES,
+  formatFocusDuration,
   formatLocalDate,
   type CompletedTaskLog,
   type EnergyLevel,
@@ -83,7 +87,7 @@ interface DayCellInfo {
   pct: number
   level: 0 | 1 | 2 | 3 | 4
   completedItems: CompletedTaskLog[]
-  totalMinutes: number
+  totalFocusSeconds: number
 }
 
 function getShadeLevel(pct: number, doneCount: number): 0 | 1 | 2 | 3 | 4 {
@@ -102,22 +106,30 @@ const LEVEL_CLASS: Record<0 | 1 | 2 | 3 | 4, string> = {
   4: "bg-checkin-4",
 }
 
+// 兼容旧版 localStorage 可能遗留的 durationMinutes 字段
+function extractTaskFocusSeconds(t: TaskItem): number {
+  if (typeof t.focusSeconds === "number") return t.focusSeconds
+  const legacyMins = (t as unknown as { durationMinutes?: number }).durationMinutes
+  if (typeof legacyMins === "number" && t.done) return legacyMins * 60
+  return 0
+}
+
 interface StatsViewProps {
   tasks: TaskItem[]
   historyMap: Record<string, HistoricalDayRecord>
-  onAdjustTaskMinutes: (taskId: number, delta: number) => void
+  onJumpToFocus: () => void
 }
 
 export function StatsView({
   tasks,
   historyMap,
-  onAdjustTaskMinutes,
+  onJumpToFocus,
 }: StatsViewProps) {
   const todayStr = useMemo(() => formatLocalDate(new Date()), [])
   const [rangeMode, setRangeMode] = useState<RangeMode>("rolling")
   const [selectedDate, setSelectedDate] = useState<string>(todayStr)
 
-  // 合并实时任务与历史记录，按日期汇总当日完成度百分比与完成明细
+  // 合并实时任务与历史记录，任务耗时完全取自番茄钟真实记录秒数 (focusSeconds)
   const dayDataMap = useMemo(() => {
     const map: Record<
       string,
@@ -131,12 +143,18 @@ export function StatsView({
     for (const [dateKey, rec] of Object.entries(historyMap)) {
       map[dateKey] = {
         totalCount: rec.totalTasks,
-        completedItems: rec.completed,
+        completedItems: rec.completed.map((item) => ({
+          ...item,
+          focusSeconds:
+            typeof item.focusSeconds === "number"
+              ? item.focusSeconds
+              : ((item as unknown as { durationMinutes?: number })
+                  .durationMinutes ?? 0) * 60,
+        })),
         isLiveToday: false,
       }
     }
 
-    // 按日期聚合当前实时任务列表（未注明 date 的归入今日）
     const groupedLive: Record<string, TaskItem[]> = {}
     for (const t of tasks) {
       const dKey = t.date ?? todayStr
@@ -151,8 +169,7 @@ export function StatsView({
           id: t.id,
           text: t.text,
           energy: t.energy,
-          durationMinutes:
-            t.durationMinutes ?? ENERGY_DEFAULT_MINUTES[t.energy],
+          focusSeconds: extractTaskFocusSeconds(t),
           completedTime: t.completedTime ?? "10:30",
         }))
 
@@ -166,7 +183,7 @@ export function StatsView({
     return map
   }, [tasks, historyMap, todayStr])
 
-  // 生成类似 GitHub 的 53 周 × 7 天网格数据与月份坐标
+  // 生成 GitHub 风格 53周×7天 矩阵数据
   const { weeks, monthLabels, totalDoneInPeriod, activeDaysInPeriod } =
     useMemo(() => {
       let rangeStart: Date
@@ -183,7 +200,6 @@ export function StatsView({
         rangeEnd = new Date(yr, 11, 31)
       }
 
-      // 对齐到周日作为第一列起点（与 GitHub 日历一致：0=周日, 1=周一 ... 6=周六）
       const gridStart = new Date(rangeStart)
       gridStart.setDate(rangeStart.getDate() - rangeStart.getDay())
 
@@ -193,7 +209,7 @@ export function StatsView({
       const weekCols: DayCellInfo[][] = []
       const mLabels: Array<{ colIndex: number; label: string }> = []
 
-      let cursor = new Date(gridStart)
+      const cursor = new Date(gridStart)
       let colIdx = 0
       let lastMonth = -1
       let sumDone = 0
@@ -207,7 +223,10 @@ export function StatsView({
           const inRange = dObj >= rangeStart && dObj <= rangeEnd
 
           if (inRange && dObj.getDate() <= 7 && dObj.getMonth() !== lastMonth) {
-            if (mLabels.length === 0 || colIdx - mLabels[mLabels.length - 1].colIndex >= 3) {
+            if (
+              mLabels.length === 0 ||
+              colIdx - mLabels[mLabels.length - 1].colIndex >= 3
+            ) {
               mLabels.push({
                 colIndex: colIdx,
                 label: MONTH_NAMES[dObj.getMonth()],
@@ -223,8 +242,8 @@ export function StatsView({
           const pct =
             totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
           const level = inRange ? getShadeLevel(pct, doneCount) : 0
-          const totalMinutes = completedItems.reduce(
-            (acc, item) => acc + item.durationMinutes,
+          const totalFocusSeconds = completedItems.reduce(
+            (acc, item) => acc + item.focusSeconds,
             0
           )
 
@@ -242,7 +261,7 @@ export function StatsView({
             pct,
             level,
             completedItems,
-            totalMinutes,
+            totalFocusSeconds,
           })
 
           cursor.setDate(cursor.getDate() + 1)
@@ -259,15 +278,14 @@ export function StatsView({
       }
     }, [rangeMode, dayDataMap])
 
-  // 当前选中日期的数据明细
   const selectedDayInfo = useMemo(() => {
     const entry = dayDataMap[selectedDate]
     const completedItems = entry?.completedItems ?? []
     const totalCount = entry?.totalCount ?? 0
     const doneCount = completedItems.length
     const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
-    const totalMinutes = completedItems.reduce(
-      (acc, i) => acc + i.durationMinutes,
+    const totalFocusSeconds = completedItems.reduce(
+      (acc, i) => acc + i.focusSeconds,
       0
     )
     const isLiveToday = selectedDate === todayStr
@@ -276,21 +294,26 @@ export function StatsView({
       totalCount,
       doneCount,
       pct,
-      totalMinutes,
+      totalFocusSeconds,
       completedItems,
       isLiveToday,
     }
   }, [dayDataMap, selectedDate, todayStr])
 
-  // 饼图数据与配置
-  const { pieData, chartConfig } = useMemo(() => {
-    const items = selectedDayInfo.completedItems
+  // 饼图仅统计有番茄钟真实记录时长 (focusSeconds > 0) 的完成任务
+  const { pieData, chartConfig, colorByTaskId } = useMemo(() => {
+    const timedItems = selectedDayInfo.completedItems.filter(
+      (i) => i.focusSeconds > 0
+    )
     const cfg: ChartConfig = {
-      minutes: { label: "耗时 (分钟)" },
+      seconds: { label: "番茄钟记录时长" },
     }
-    const data = items.map((item, idx) => {
+    const colorMap: Record<number, string> = {}
+
+    const data = timedItems.map((item, idx) => {
       const key = `task_${item.id}`
       const color = SLICE_COLORS[idx % SLICE_COLORS.length]
+      colorMap[item.id] = color
       cfg[key] = {
         label: item.text,
         color,
@@ -299,14 +322,15 @@ export function StatsView({
         key,
         id: item.id,
         name:
-          item.text.length > 14 ? `${item.text.slice(0, 14)}...` : item.text,
+          item.text.length > 16 ? `${item.text.slice(0, 16)}...` : item.text,
         fullName: item.text,
-        minutes: item.durationMinutes,
+        seconds: item.focusSeconds,
+        durationLabel: formatFocusDuration(item.focusSeconds),
         completedTime: item.completedTime,
         fill: color,
       }
     })
-    return { pieData: data, chartConfig: cfg }
+    return { pieData: data, chartConfig: cfg, colorByTaskId: colorMap }
   }, [selectedDayInfo.completedItems])
 
   return (
@@ -325,7 +349,7 @@ export function StatsView({
                 </span>
               </CardTitle>
               <CardDescription className="text-xs">
-                颜色深浅按「当日完成任务数 ÷ 当日总任务数」百分比自动划分；点击任意日期方块可在下方查看该日任务饼图与时间列表
+                颜色深浅按「当日完成任务数 ÷ 当日总任务数」百分比自动分级；点击任意方块可查看该日番茄钟记录的完成耗时饼图与列表
               </CardDescription>
             </div>
 
@@ -353,7 +377,6 @@ export function StatsView({
 
         <CardContent className="flex flex-col gap-2.5 overflow-x-auto px-5 pt-1">
           <div className="min-w-[680px]">
-            {/* 月份刻度行 */}
             <div className="mb-1.5 flex pl-9">
               <div
                 className="relative grid h-4 flex-1"
@@ -365,7 +388,7 @@ export function StatsView({
                   <span
                     key={`${m.colIndex}-${m.label}`}
                     style={{ gridColumnStart: m.colIndex + 1 }}
-                    className="text-xs text-muted-foreground whitespace-nowrap"
+                    className="text-xs whitespace-nowrap text-muted-foreground"
                   >
                     {m.label}
                   </span>
@@ -373,7 +396,6 @@ export function StatsView({
               </div>
             </div>
 
-            {/* 星期标签 + 53周×7天打卡矩阵 */}
             <div className="flex items-stretch gap-2">
               <div className="grid w-7 shrink-0 grid-rows-7 text-xs text-muted-foreground">
                 <span />
@@ -425,7 +447,7 @@ export function StatsView({
                             </div>
                             <div>
                               {cell.totalCount > 0
-                                ? `完成 ${cell.doneCount} / ${cell.totalCount} 项 (${cell.pct}%) · 耗时 ${cell.totalMinutes} 分钟`
+                                ? `完成 ${cell.doneCount} / ${cell.totalCount} 项 (${cell.pct}%) · 番茄钟记录 ${formatFocusDuration(cell.totalFocusSeconds)}`
                                 : "当日暂无任务记录 (0%)"}
                             </div>
                           </TooltipContent>
@@ -438,7 +460,6 @@ export function StatsView({
             </div>
           </div>
 
-          {/* 底部深浅百分比图例 */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
             <span>
               百分比分级：0% 未打卡 · 1–25% 浅绿 · 26–50% 中浅 · 51–75% 中深 · 76–100% 满格深绿
@@ -468,16 +489,18 @@ export function StatsView({
         </CardContent>
       </Card>
 
-      {/* ================= 下部撑满全屏：左 5 列当日完成任务时间饼图 + 右 7 列时间明细列表 ================= */}
+      {/* ================= 下部撑满全屏：左 5 列番茄钟记录耗时饼图 + 右 7 列明细列表 ================= */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* 左卡：当日完成任务时间占比饼图 */}
+        {/* 左卡：当日完成任务番茄钟记录时间饼图 */}
         <Card className="h-full min-h-0 gap-3 py-4 lg:col-span-5">
           <CardHeader className="px-5">
-            <CardTitle className="text-sm">完成任务时间分布饼图</CardTitle>
+            <CardTitle className="text-sm">完成任务番茄钟耗时饼图</CardTitle>
             <CardDescription className="text-xs">
               {selectedDate}
-              {selectedDayInfo.isLiveToday ? "（今日实时同步）" : "（历史打卡归档）"}
-              各已完成任务耗时占比
+              {selectedDayInfo.isLiveToday
+                ? "（与番茄钟实时同步）"
+                : "（历史打卡记录）"}
+              各完成任务的专注时间占比
             </CardDescription>
             <CardAction>
               <Badge variant="secondary" className="tabular-nums">
@@ -495,11 +518,32 @@ export function StatsView({
                 <PieChart>
                   <ChartTooltip
                     cursor={false}
-                    content={<ChartTooltipContent hideLabel />}
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null
+                      const row = payload[0].payload as {
+                        fullName: string
+                        durationLabel: string
+                        fill: string
+                      }
+                      return (
+                        <div className="flex flex-col gap-1 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
+                          <div className="flex items-center gap-1.5 font-medium">
+                            <span
+                              style={{ backgroundColor: row.fill }}
+                              className="size-2.5 shrink-0 rounded-full"
+                            />
+                            <span>{row.fullName}</span>
+                          </div>
+                          <div className="text-muted-foreground tabular-nums">
+                            番茄钟记录时长：{row.durationLabel}
+                          </div>
+                        </div>
+                      )
+                    }}
                   />
                   <Pie
                     data={pieData}
-                    dataKey="minutes"
+                    dataKey="seconds"
                     nameKey="name"
                     innerRadius={56}
                     outerRadius={88}
@@ -521,16 +565,18 @@ export function StatsView({
                               <tspan
                                 x={viewBox.cx}
                                 y={viewBox.cy}
-                                className="fill-foreground text-2xl font-bold"
+                                className="fill-foreground text-base font-bold"
                               >
-                                {selectedDayInfo.totalMinutes}m
+                                {formatFocusDuration(
+                                  selectedDayInfo.totalFocusSeconds
+                                )}
                               </tspan>
                               <tspan
                                 x={viewBox.cx}
                                 y={(viewBox.cy || 0) + 20}
                                 className="fill-muted-foreground text-xs"
                               >
-                                累计投入时长
+                                番茄钟总耗时
                               </tspan>
                             </text>
                           )
@@ -541,28 +587,42 @@ export function StatsView({
                 </PieChart>
               </ChartContainer>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed bg-muted/30 p-6 text-center text-xs text-muted-foreground">
-                该日暂无已完成任务记录。去「任务执行」勾选完成事项，或点击上方绿色打卡方块即可查看饼图分布。
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-muted/30 p-6 text-center text-xs text-muted-foreground">
+                <span>
+                  {selectedDayInfo.doneCount > 0
+                    ? `当日已完成 ${selectedDayInfo.doneCount} 项任务，但尚未通过番茄钟记录专注时长。`
+                    : "该日暂无番茄钟记录的完成任务。"}
+                </span>
+                {selectedDayInfo.isLiveToday && (
+                  <Button variant="outline" size="sm" onClick={onJumpToFocus}>
+                    <TimerIcon data-icon="inline-start" />
+                    前往番茄钟选择任务开始计时
+                  </Button>
+                )}
               </div>
             )}
           </CardContent>
 
           <CardFooter className="mt-auto justify-between border-t px-5 pt-3 text-xs text-muted-foreground">
-            <span>已完成 {selectedDayInfo.doneCount} / {selectedDayInfo.totalCount} 项</span>
+            <span>
+              已完成 {selectedDayInfo.doneCount} / {selectedDayInfo.totalCount}{" "}
+              项
+            </span>
             <span className="tabular-nums">
-              共 {selectedDayInfo.totalMinutes} 分钟
+              番茄钟总计{" "}
+              {formatFocusDuration(selectedDayInfo.totalFocusSeconds)}
             </span>
           </CardFooter>
         </Card>
 
-        {/* 右卡：当日完成任务及其时间明细列表 */}
+        {/* 右卡：当日完成任务及番茄钟记录时间列表 */}
         <Card className="h-full min-h-0 gap-3 py-4 lg:col-span-7">
           <CardHeader className="px-5">
             <CardTitle className="text-sm">
-              每日完成任务与时间明细列表
+              每日完成任务与番茄钟耗时列表
             </CardTitle>
             <CardDescription className="text-xs">
-              记录每项任务的完成时刻、投入分钟数及占当日总耗时比例
+              任务耗时完全由番茄钟在该任务上记录的真实专注时间自动生成
             </CardDescription>
             {selectedDate !== todayStr && (
               <CardAction>
@@ -585,22 +645,23 @@ export function StatsView({
                   <TableRow>
                     <TableHead>已完成任务</TableHead>
                     <TableHead className="w-24">精力类型</TableHead>
-                    <TableHead className="w-24">完成时间</TableHead>
-                    <TableHead className="w-36">投入时长</TableHead>
-                    <TableHead className="w-20 text-right">耗时占比</TableHead>
+                    <TableHead className="w-24">完成时刻</TableHead>
+                    <TableHead className="w-36">番茄钟记录时间</TableHead>
+                    <TableHead className="w-20 text-right">时间占比</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {selectedDayInfo.completedItems.map((item, idx) => {
+                  {selectedDayInfo.completedItems.map((item) => {
                     const share =
-                      selectedDayInfo.totalMinutes > 0
+                      selectedDayInfo.totalFocusSeconds > 0
                         ? Math.round(
-                            (item.durationMinutes /
-                              selectedDayInfo.totalMinutes) *
+                            (item.focusSeconds /
+                              selectedDayInfo.totalFocusSeconds) *
                               100
                           )
                         : 0
-                    const dotColor = SLICE_COLORS[idx % SLICE_COLORS.length]
+                    const dotColor =
+                      colorByTaskId[item.id] ?? "var(--muted-foreground)"
                     return (
                       <TableRow key={item.id}>
                         <TableCell className="font-medium">
@@ -619,40 +680,20 @@ export function StatsView({
                             {ENERGY_LABEL[item.energy]}
                           </Badge>
                         </TableCell>
-                        <TableCell className="tabular-nums text-muted-foreground">
+                        <TableCell className="text-muted-foreground tabular-nums">
                           <span className="inline-flex items-center gap-1">
                             <ClockIcon className="size-3" />
                             {item.completedTime}
                           </span>
                         </TableCell>
-                        <TableCell className="tabular-nums">
-                          <div className="flex items-center gap-1.5">
-                            <span>{item.durationMinutes} 分钟</span>
-                            {selectedDayInfo.isLiveToday && (
-                              <div className="flex items-center gap-0.5">
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={() =>
-                                    onAdjustTaskMinutes(item.id, -5)
-                                  }
-                                  title="减少 5 分钟"
-                                >
-                                  <MinusIcon />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={() =>
-                                    onAdjustTaskMinutes(item.id, 5)
-                                  }
-                                  title="增加 5 分钟"
-                                >
-                                  <PlusIcon />
-                                </Button>
-                              </div>
-                            )}
-                          </div>
+                        <TableCell className="font-medium tabular-nums">
+                          {item.focusSeconds > 0 ? (
+                            formatFocusDuration(item.focusSeconds)
+                          ) : (
+                            <span className="text-xs font-normal text-muted-foreground">
+                              0秒 (未开番茄钟)
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="text-right font-medium tabular-nums">
                           {share}%
@@ -664,14 +705,14 @@ export function StatsView({
               </Table>
             ) : (
               <div className="flex h-full min-h-40 flex-col items-center justify-center rounded-xl border border-dashed bg-muted/30 p-6 text-center text-xs text-muted-foreground">
-                {selectedDate} 尚未记录已完成任务。完成任务时系统会自动记录完成时刻与专注时长。
+                {selectedDate} 尚未记录已完成任务。在番茄钟绑定任务专注并勾选完成后，将在此展示精确耗时。
               </div>
             )}
           </CardContent>
 
           <CardFooter className="mt-auto justify-between border-t px-5 pt-3 text-xs text-muted-foreground">
             <span>
-              提示：在「心流专注」中绑定任务计时会自动累加到对应任务时长
+              联动规则：番茄钟在此任务上运行的每一秒，即为该任务的完成耗时
             </span>
             <span className="font-semibold text-foreground tabular-nums">
               当日任务完成度 {selectedDayInfo.pct}%

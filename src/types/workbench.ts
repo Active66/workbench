@@ -10,7 +10,7 @@ export type EnergyLevel = "deep" | "easy" | "micro"
 export type TaskBucket = "top" | "pool"
 export type MoodKey = "high" | "steady" | "low" | "stuck"
 export type PersonaKey = "warm" | "cheer" | "calm"
-export type TimerMode = "pomo" | "flow" | "rest"
+export type TimerMode = "pomo" | "custom" | "flow" | "rest"
 
 export interface TaskItem {
   id: number
@@ -20,15 +20,15 @@ export interface TaskItem {
   done: boolean
   isSub?: boolean
   date?: string // YYYY-MM-DD
-  durationMinutes?: number
-  completedTime?: string // HH:mm
+  focusSeconds?: number // 番茄钟/专注计时器在该任务上真实记录的累计秒数
+  completedTime?: string // HH:mm 完成打卡时刻
 }
 
 export interface CompletedTaskLog {
   id: number
   text: string
   energy: EnergyLevel
-  durationMinutes: number
+  focusSeconds: number
   completedTime: string
 }
 
@@ -63,10 +63,18 @@ export function formatNowHM(): string {
   return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
 }
 
-export const ENERGY_DEFAULT_MINUTES: Record<EnergyLevel, number> = {
-  deep: 45,
-  easy: 25,
-  micro: 10,
+export function formatFocusDuration(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds))
+  if (sec === 0) return "0秒"
+  if (sec < 60) return `${sec}秒`
+  if (sec < 3600) {
+    const m = Math.floor(sec / 60)
+    const r = sec % 60
+    return r > 0 ? `${m}分${String(r).padStart(2, "0")}秒` : `${m}分钟`
+  }
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  return m > 0 ? `${h}小时${m}分` : `${h}小时`
 }
 
 export const DEFAULT_TASKS: TaskItem[] = [
@@ -76,7 +84,7 @@ export const DEFAULT_TASKS: TaskItem[] = [
     energy: "easy",
     bucket: "top",
     done: true,
-    durationMinutes: 35,
+    focusSeconds: 25 * 60,
     completedTime: "10:20",
   },
   {
@@ -85,7 +93,7 @@ export const DEFAULT_TASKS: TaskItem[] = [
     energy: "deep",
     bucket: "top",
     done: true,
-    durationMinutes: 50,
+    focusSeconds: 45 * 60,
     completedTime: "14:45",
   },
   {
@@ -94,15 +102,15 @@ export const DEFAULT_TASKS: TaskItem[] = [
     energy: "micro",
     bucket: "top",
     done: false,
-    durationMinutes: 10,
+    focusSeconds: 0,
   },
   {
     id: 4,
-    text: "将 workbench 仓库首次提交并推送到 GitHub",
+    text: "将 workbench 仓库提交并推送到 GitHub",
     energy: "easy",
     bucket: "pool",
     done: false,
-    durationMinutes: 25,
+    focusSeconds: 0,
   },
   {
     id: 5,
@@ -110,11 +118,11 @@ export const DEFAULT_TASKS: TaskItem[] = [
     energy: "deep",
     bucket: "pool",
     done: false,
-    durationMinutes: 40,
+    focusSeconds: 0,
   },
 ]
 
-// 预置部分历史打卡样本（展示 25% / 50% / 75% / 100% 不同深浅梯度，点击任意格子可查看当日饼图与列表）
+// 预置部分历史打卡样本（展示 25% / 50% / 75% / 100% 不同深浅梯度，点击任意方块可查看当日饼图与列表）
 export function buildSeedHistory(): Record<string, HistoricalDayRecord> {
   const today = new Date()
   const records: Record<string, HistoricalDayRecord> = {}
@@ -128,81 +136,67 @@ export function buildSeedHistory(): Record<string, HistoricalDayRecord> {
       daysAgo: 1,
       totalTasks: 4,
       items: [
-        ["完成核心模块需求评审与笔记整理", "deep", 55, "11:15"],
-        ["回复重要协作邮件并归档附件", "easy", 25, "15:30"],
-        ["清理桌面与下载文件夹冗余文档", "micro", 15, "17:50"],
-        ["晚间阅读技术专栏一章", "easy", 30, "21:10"],
+        ["完成核心模块需求评审与笔记整理", "deep", 50 * 60, "11:15"],
+        ["回复重要协作邮件并归档附件", "easy", 25 * 60, "15:30"],
+        ["清理桌面与下载文件夹冗余文档", "micro", 15 * 60, "17:50"],
+        ["晚间阅读技术专栏一章", "easy", 30 * 60, "21:10"],
       ],
     },
     {
       daysAgo: 2,
       totalTasks: 5,
       items: [
-        ["排查前端状态持久化边界问题", "deep", 45, "10:40"],
-        ["更新周度项目进度看板", "easy", 20, "16:05"],
-        ["午后散步拉伸放松 15 分钟", "micro", 15, "13:30"],
+        ["排查前端状态持久化边界问题", "deep", 45 * 60, "10:40"],
+        ["更新周度项目进度看板", "easy", 25 * 60, "16:05"],
+        ["午后散步拉伸放松", "micro", 15 * 60, "13:30"],
       ],
     },
     {
       daysAgo: 3,
       totalTasks: 4,
       items: [
-        ["撰写设计方案初稿框架", "deep", 40, "14:20"],
-        ["备份本地配置文件", "micro", 10, "18:00"],
+        ["撰写设计方案初稿框架", "deep", 40 * 60, "14:20"],
+        ["备份本地配置文件", "micro", 10 * 60, "18:00"],
       ],
     },
     {
       daysAgo: 5,
       totalTasks: 4,
-      items: [["整理待办收件箱", "micro", 15, "20:15"]],
+      items: [["整理待办收件箱", "micro", 15 * 60, "20:15"]],
     },
     {
       daysAgo: 7,
       totalTasks: 3,
       items: [
-        ["架构重构与代码走查", "deep", 60, "11:30"],
-        ["补充接口测试用例", "easy", 35, "15:45"],
-        ["记录本周复盘小结", "easy", 20, "19:30"],
+        ["架构重构与代码走查", "deep", 60 * 60, "11:30"],
+        ["补充接口测试用例", "easy", 35 * 60, "15:45"],
+        ["记录本周复盘小结", "easy", 20 * 60, "19:30"],
       ],
     },
     {
       daysAgo: 10,
       totalTasks: 4,
       items: [
-        ["完善主题配色规范", "deep", 50, "10:50"],
-        ["修复移动端响应式间距", "easy", 25, "14:15"],
-        ["归档灵感书签", "micro", 10, "17:40"],
+        ["完善主题配色规范", "deep", 50 * 60, "10:50"],
+        ["修复移动端响应式间距", "easy", 25 * 60, "14:15"],
+        ["归档灵感书签", "micro", 10 * 60, "17:40"],
       ],
     },
     {
       daysAgo: 14,
       totalTasks: 4,
       items: [
-        ["双周目标拆解与排期", "deep", 45, "09:55"],
-        ["同步开发文档", "easy", 25, "16:20"],
+        ["双周目标拆解与排期", "deep", 45 * 60, "09:55"],
+        ["同步开发文档", "easy", 25 * 60, "16:20"],
       ],
     },
     {
       daysAgo: 21,
       totalTasks: 3,
       items: [
-        ["深度攻克核心交互原型", "deep", 65, "11:40"],
-        ["优化首屏加载体积", "easy", 30, "15:10"],
-        ["桌面环境大扫除", "micro", 15, "18:05"],
-      ],
-    },
-    {
-      daysAgo: 32,
-      totalTasks: 5,
-      items: [["快速记录月度想法", "micro", 12, "21:00"]],
-    },
-    {
-      daysAgo: 45,
-      totalTasks: 4,
-      items: [
-        ["月度财务与账单核对", "easy", 30, "14:00"],
-        ["阅读专业书籍两节", "deep", 50, "20:30"],
-        ["拉伸放松练习", "micro", 15, "22:00"],
+        ["深度攻克核心交互原型", "deep", 65 * 60, "11:40"],
+        ["优化首屏加载体积", "easy", 30 * 60, "15:10"],
+        ["桌面环境大扫除", "micro", 15 * 60, "18:05"],
       ],
     },
   ]
@@ -214,13 +208,15 @@ export function buildSeedHistory(): Record<string, HistoricalDayRecord> {
     records[key] = {
       date: key,
       totalTasks: s.totalTasks,
-      completed: s.items.map(([text, energy, durationMinutes, completedTime], i) => ({
-        id: 10000 + s.daysAgo * 10 + i,
-        text,
-        energy,
-        durationMinutes,
-        completedTime,
-      })),
+      completed: s.items.map(
+        ([text, energy, focusSeconds, completedTime], i) => ({
+          id: 10000 + s.daysAgo * 10 + i,
+          text,
+          energy,
+          focusSeconds,
+          completedTime,
+        })
+      ),
     }
   }
 
@@ -263,15 +259,15 @@ export const DEFAULT_LINKS: QuickLink[] = [
 export const VIEW_META: Record<ViewKey, { title: string; desc: string }> = {
   tasks: {
     title: "任务执行",
-    desc: "顺应精力状态安排事项，减少视觉过载与未完成负罪感。",
+    desc: "顺应精力状态安排事项，可一键跳转番茄钟为具体任务记录真实耗时。",
   },
   focus: {
     title: "心流专注",
-    desc: "单点沉浸计时，切换至其他功能视图时依然在后台安静走表。",
+    desc: "支持预设与自定义倒计时，选定任务开启番茄钟后每一秒都会实时计入该任务的完成时长。",
   },
   stats: {
     title: "数据统计",
-    desc: "按当日任务完成百分比生成年度打卡热力图，并用饼图与列表追踪每日任务耗时明细。",
+    desc: "按当日任务完成百分比生成年度打卡热力图，并展示番茄钟在各完成任务上记录的真实耗时饼图与明细。",
   },
   companion: {
     title: "情绪树洞",

@@ -16,6 +16,7 @@ import {
   SparklesIcon,
   StickyNoteIcon,
   TargetIcon,
+  TimerIcon,
   Volume2Icon,
   WandSparklesIcon,
 } from "lucide-react"
@@ -66,7 +67,7 @@ import {
   DEFAULT_LINKS,
   DEFAULT_TASKS,
   DEFAULT_WINS,
-  ENERGY_DEFAULT_MINUTES,
+  formatFocusDuration,
   formatLocalDate,
   formatNowHM,
   MOOD_QUOTES,
@@ -132,11 +133,20 @@ export default function App() {
   const [newTaskBucket, setNewTaskBucket] = useState<TaskBucket>("top")
   const [energyFilter, setEnergyFilter] = useState<"all" | EnergyLevel>("all")
 
-  // 专注计时器与环境音状态
+  // 专注计时器、自定义时长与环境音状态
   const [timerMode, setTimerMode] = useState<TimerMode>("pomo")
+  const [customMinutes, setCustomMinutes] = useState<string>(() =>
+    String(loadStored<number>("wb_custom_pomo_mins", 45))
+  )
+  const [customExtraSecs, setCustomExtraSecs] = useState<string>("0")
+  const [targetSeconds, setTargetSeconds] = useState<number>(1500)
   const [seconds, setSeconds] = useState(1500)
   const [isRunning, setIsRunning] = useState(false)
-  const [focusTaskId, setFocusTaskId] = useState<string>("free")
+  const [focusTaskId, setFocusTaskId] = useState<string>(() => {
+    const initialTasks = loadStored<TaskItem[]>("wb_tasks", DEFAULT_TASKS)
+    const firstUndone = initialTasks.find((t) => !t.done)
+    return firstUndone ? String(firstUndone.id) : "free"
+  })
   const [activeSound, setActiveSound] = useState<string | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const noiseSourceRef = useRef<AudioBufferSourceNode | null>(null)
@@ -185,7 +195,6 @@ export default function App() {
       buildSeedHistory()
     )
   )
-  const focusTickRef = useRef<number>(0)
 
   // 本地持久化同步
   useEffect(() => {
@@ -225,27 +234,19 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [messages])
 
-  // 后台计时器（若绑定了具体任务，每满 60 秒自动累加 1 分钟到该任务耗时）
+  // 后台计时器（秒级联动：在专注模式下绑定具体任务时，每一秒实时累加到该任务的 focusSeconds）
   useEffect(() => {
     if (!isRunning) return
     const timer = window.setInterval(() => {
       if (timerMode !== "rest" && focusTaskId !== "free") {
-        focusTickRef.current += 1
-        if (focusTickRef.current >= 60) {
-          focusTickRef.current = 0
-          const tid = Number(focusTaskId)
-          setTasks((prev) =>
-            prev.map((t) =>
-              t.id === tid
-                ? {
-                    ...t,
-                    durationMinutes:
-                      (t.durationMinutes ?? ENERGY_DEFAULT_MINUTES[t.energy]) + 1,
-                  }
-                : t
-            )
+        const tid = Number(focusTaskId)
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === tid
+              ? { ...t, focusSeconds: (t.focusSeconds ?? 0) + 1 }
+              : t
           )
-        }
+        )
       }
 
       setSeconds((prev) => {
@@ -253,32 +254,43 @@ export default function App() {
         if (prev > 1) return prev - 1
         setIsRunning(false)
         setEnergyPoints((pts) => pts + 25)
-        setQuote("完成了一段完整专注，已为你记录 25 点正向能量。")
+        setQuote("番茄专注已结束，专注时长已同步计入任务统计。")
         return 0
       })
     }, 1000)
     return () => window.clearInterval(timer)
   }, [isRunning, timerMode, focusTaskId])
 
-  const formatTime = (sec: number) =>
-    `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`
+  const formatTime = (sec: number) => {
+    const hrs = Math.floor(sec / 3600)
+    const mins = Math.floor((sec % 3600) / 60)
+    const rem = sec % 60
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
+    }
+    return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
+  }
 
-  // 任务操作
+  // 任务操作（番茄钟记录的时间即为该任务在统计中的完成耗时）
   const handleAddTask = () => {
     const clean = taskInput.trim()
     if (!clean) return
+    const newId = Date.now()
     setTasks((prev) => [
       {
-        id: Date.now(),
+        id: newId,
         text: clean,
         energy: newTaskEnergy,
         bucket: newTaskBucket,
         done: false,
         date: formatLocalDate(new Date()),
-        durationMinutes: ENERGY_DEFAULT_MINUTES[newTaskEnergy],
+        focusSeconds: 0,
       },
       ...prev,
     ])
+    if (focusTaskId === "free") {
+      setFocusTaskId(String(newId))
+    }
     setTaskInput("")
   }
 
@@ -291,29 +303,30 @@ export default function App() {
           nextDone ? pts + 15 : Math.max(0, pts - 15)
         )
         if (nextDone) {
-          setQuote(`已完成「${item.text.slice(0, 14)}」，推进节奏很稳。`)
+          setQuote(`已完成「${item.text.slice(0, 14)}」，耗时已同步至数据统计。`)
         }
         return {
           ...item,
           done: nextDone,
           date: item.date ?? formatLocalDate(new Date()),
-          durationMinutes:
-            item.durationMinutes ?? ENERGY_DEFAULT_MINUTES[item.energy],
+          focusSeconds: item.focusSeconds ?? 0,
           completedTime: nextDone ? formatNowHM() : undefined,
         }
       })
     )
   }
 
-  const handleAdjustTaskMinutes = useCallback((taskId: number, delta: number) => {
-    setTasks((prev) =>
-      prev.map((item) => {
-        if (item.id !== taskId) return item
-        const base = item.durationMinutes ?? ENERGY_DEFAULT_MINUTES[item.energy]
-        return { ...item, durationMinutes: Math.max(5, base + delta) }
-      })
-    )
-  }, [])
+  const handleStartTaskFocus = (taskId: number) => {
+    setFocusTaskId(String(taskId))
+    setActiveView("focus")
+  }
+
+  const handleCompleteFocusedTask = () => {
+    if (focusTaskId === "free") return
+    const tid = Number(focusTaskId)
+    setIsRunning(false)
+    handleToggleTask(tid)
+  }
 
   const handleSplitTask = (task: TaskItem) => {
     const today = formatLocalDate(new Date())
@@ -325,7 +338,7 @@ export default function App() {
       done: false,
       isSub: true,
       date: today,
-      durationMinutes: 5,
+      focusSeconds: 0,
     }
     const step2: TaskItem = {
       id: Date.now() + 2,
@@ -335,7 +348,7 @@ export default function App() {
       done: false,
       isSub: true,
       date: today,
-      durationMinutes: 15,
+      focusSeconds: 0,
     }
     setTasks((prev) => [step1, step2, ...prev])
     setQuote("已为你拆解出低阻力微步骤，先动手试 3 分钟。")
@@ -356,11 +369,49 @@ export default function App() {
     setQuote("今日未完事项已平滑收进缓冲池，不留红字焦虑。")
   }
 
-  // 计时器与环境音操作
+  // 计时器模式切换与自定义时长设置
+  const getCustomTotalSeconds = (minsStr = customMinutes, secsStr = customExtraSecs) => {
+    const m = Math.max(0, Math.min(360, Number(minsStr) || 0))
+    const s = Math.max(0, Math.min(59, Number(secsStr) || 0))
+    return Math.max(5, m * 60 + s)
+  }
+
   const handleSwitchTimerMode = (mode: TimerMode) => {
     setIsRunning(false)
     setTimerMode(mode)
-    setSeconds(mode === "pomo" ? 1500 : mode === "rest" ? 300 : 0)
+    if (mode === "pomo") {
+      setTargetSeconds(1500)
+      setSeconds(1500)
+    } else if (mode === "custom") {
+      const total = getCustomTotalSeconds()
+      setTargetSeconds(total)
+      setSeconds(total)
+    } else if (mode === "rest") {
+      setTargetSeconds(300)
+      setSeconds(300)
+    } else {
+      setTargetSeconds(1800)
+      setSeconds(0)
+    }
+  }
+
+  const handleApplyCustomTime = (presetMins?: number) => {
+    setIsRunning(false)
+    setTimerMode("custom")
+    if (typeof presetMins === "number") {
+      setCustomMinutes(String(presetMins))
+      setCustomExtraSecs("0")
+      localStorage.setItem("wb_custom_pomo_mins", JSON.stringify(presetMins))
+      const total = presetMins * 60
+      setTargetSeconds(total)
+      setSeconds(total)
+      return
+    }
+    const total = getCustomTotalSeconds()
+    const savedMins = Math.max(0, Math.min(360, Number(customMinutes) || 0))
+    localStorage.setItem("wb_custom_pomo_mins", JSON.stringify(savedMins))
+    setTargetSeconds(total)
+    setSeconds(total)
   }
 
   const handleToggleSound = (type: string) => {
@@ -576,11 +627,16 @@ export default function App() {
   const allDoneTasks = tasks.filter((t) => t.done)
 
   const timerProgressPct =
-    timerMode === "pomo"
-      ? Math.round(((1500 - seconds) / 1500) * 100)
-      : timerMode === "rest"
-        ? Math.round(((300 - seconds) / 300) * 100)
-        : Math.min(100, Math.round((seconds / 1800) * 100))
+    timerMode === "flow"
+      ? Math.min(100, Math.round((seconds / 1800) * 100))
+      : targetSeconds > 0
+        ? Math.round(((targetSeconds - seconds) / targetSeconds) * 100)
+        : 0
+
+  const currentBoundTask =
+    focusTaskId !== "free"
+      ? tasks.find((t) => String(t.id) === focusTaskId)
+      : undefined
 
   return (
     <TooltipProvider>
@@ -861,9 +917,22 @@ export default function App() {
                               </span>
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
+                              {(task.focusSeconds ?? 0) > 0 && (
+                                <Badge variant="outline" className="tabular-nums">
+                                  {formatFocusDuration(task.focusSeconds ?? 0)}
+                                </Badge>
+                              )}
                               <Badge variant="secondary">
                                 {ENERGY_LABEL[task.energy]}
                               </Badge>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleStartTaskFocus(task.id)}
+                              >
+                                <TimerIcon data-icon="inline-start" />
+                                专注
+                              </Button>
                               {!task.isSub && (
                                 <Button
                                   variant="ghost"
@@ -920,9 +989,22 @@ export default function App() {
                               </span>
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
+                              {(task.focusSeconds ?? 0) > 0 && (
+                                <Badge variant="outline" className="tabular-nums">
+                                  {formatFocusDuration(task.focusSeconds ?? 0)}
+                                </Badge>
+                              )}
                               <Badge variant="secondary">
                                 {ENERGY_LABEL[task.energy]}
                               </Badge>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleStartTaskFocus(task.id)}
+                              >
+                                <TimerIcon data-icon="inline-start" />
+                                专注
+                              </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -985,7 +1067,9 @@ export default function App() {
                               {task.text}
                             </span>
                           </div>
-                          <Badge variant="outline">+15 pts</Badge>
+                          <Badge variant="outline" className="tabular-nums">
+                            {formatFocusDuration(task.focusSeconds ?? 0)}
+                          </Badge>
                         </div>
                       ))}
                     </CardContent>
@@ -999,14 +1083,15 @@ export default function App() {
               </div>
             )}
 
-            {/* ================= 视图 2：心流专注（左 7 列大屏计时舱 + 右 5 列白噪音与待攻克队列） ================= */}
+            {/* ================= 视图 2：心流专注（支持自定义时间 + 秒级记录任务真实耗时） ================= */}
             {activeView === "focus" && (
               <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
                 <Card className="h-full min-h-0 lg:col-span-7">
-                  <CardHeader className="items-center border-b">
+                  <CardHeader className="flex flex-col items-center gap-3 border-b pb-4">
                     <ToggleGroup
                       type="single"
                       variant="outline"
+                      size="sm"
                       value={timerMode}
                       onValueChange={(val) => {
                         if (val) handleSwitchTimerMode(val as TimerMode)
@@ -1015,6 +1100,9 @@ export default function App() {
                       <ToggleGroupItem value="pomo">
                         番茄专注 25:00
                       </ToggleGroupItem>
+                      <ToggleGroupItem value="custom">
+                        自定义倒计时
+                      </ToggleGroupItem>
                       <ToggleGroupItem value="flow">
                         正向心流计时
                       </ToggleGroupItem>
@@ -1022,26 +1110,99 @@ export default function App() {
                         短暂休整 05:00
                       </ToggleGroupItem>
                     </ToggleGroup>
+
+                    {/* 自定义番茄钟时间设置栏 */}
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {[10, 15, 30, 45, 60, 90].map((preset) => (
+                        <Button
+                          key={preset}
+                          variant={
+                            timerMode === "custom" &&
+                            Number(customMinutes) === preset &&
+                            Number(customExtraSecs) === 0
+                              ? "secondary"
+                              : "ghost"
+                          }
+                          size="xs"
+                          onClick={() => handleApplyCustomTime(preset)}
+                        >
+                          {preset}分钟
+                        </Button>
+                      ))}
+
+                      <Separator orientation="vertical" className="h-4" />
+
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={360}
+                          value={customMinutes}
+                          onChange={(e) => setCustomMinutes(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleApplyCustomTime()
+                          }}
+                          className="h-7 w-16 px-2 text-center text-xs tabular-nums"
+                        />
+                        <span className="text-muted-foreground">分</span>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={59}
+                          value={customExtraSecs}
+                          onChange={(e) => setCustomExtraSecs(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleApplyCustomTime()
+                          }}
+                          className="h-7 w-14 px-2 text-center text-xs tabular-nums"
+                        />
+                        <span className="text-muted-foreground">秒</span>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => handleApplyCustomTime()}
+                        >
+                          应用时长
+                        </Button>
+                      </div>
+                    </div>
                   </CardHeader>
 
-                  <CardContent className="flex flex-1 flex-col items-center justify-center gap-7 text-center">
-                    <Select value={focusTaskId} onValueChange={setFocusTaskId}>
-                      <SelectTrigger className="w-full max-w-md">
-                        <SelectValue placeholder="选择当前专注事项" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value="free">自由心流专注时段</SelectItem>
-                          {tasks
-                            .filter((t) => !t.done)
-                            .map((t) => (
-                              <SelectItem key={t.id} value={String(t.id)}>
-                                {t.text}
-                              </SelectItem>
-                            ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
+                  <CardContent className="flex flex-1 flex-col items-center justify-center gap-6 text-center">
+                    <div className="flex w-full max-w-md flex-col items-center gap-2">
+                      <Select value={focusTaskId} onValueChange={setFocusTaskId}>
+                        <SelectTrigger className="w-full">
+                          <SelectValue placeholder="选择要记录耗时的当前任务" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem value="free">
+                              自由专注（不绑定具体任务）
+                            </SelectItem>
+                            {tasks
+                              .filter((t) => !t.done)
+                              .map((t) => (
+                                <SelectItem key={t.id} value={String(t.id)}>
+                                  {t.text}
+                                </SelectItem>
+                              ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+
+                      {currentBoundTask ? (
+                        <Badge variant="secondary" className="tabular-nums">
+                          此任务已累计记录番茄钟时长：
+                          {formatFocusDuration(
+                            currentBoundTask.focusSeconds ?? 0
+                          )}
+                        </Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          提示：选择具体待办任务后再开始计时，时长将自动作为完成该任务的时间计入统计
+                        </span>
+                      )}
+                    </div>
 
                     <div className="text-7xl font-bold tracking-tight tabular-nums xl:text-8xl">
                       {formatTime(seconds)}
@@ -1051,7 +1212,7 @@ export default function App() {
                       <Progress value={timerProgressPct} className="h-2" />
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center justify-center gap-3">
                       <Button
                         size="lg"
                         onClick={() => setIsRunning((prev) => !prev)}
@@ -1076,11 +1237,21 @@ export default function App() {
                         <RotateCcwIcon data-icon="inline-start" />
                         重置
                       </Button>
+                      {currentBoundTask && !currentBoundTask.done && (
+                        <Button
+                          variant="secondary"
+                          size="lg"
+                          onClick={handleCompleteFocusedTask}
+                        >
+                          <CheckCircle2Icon data-icon="inline-start" />
+                          完成任务并打卡
+                        </Button>
+                      )}
                     </div>
                   </CardContent>
 
                   <CardFooter className="mt-auto justify-center border-t text-xs text-muted-foreground">
-                    开启专注后即使切换到其他功能菜单，顶部状态栏也会持续显示实时倒计时。
+                    番茄钟在该任务上记录的每一秒，将直接作为该任务的完成时间同步到「数据统计」的饼图与明细列表中。
                   </CardFooter>
                 </Card>
 
@@ -1160,14 +1331,21 @@ export default function App() {
                               />
                               <span className="truncate text-xs">{t.text}</span>
                             </div>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setFocusTaskId(String(t.id))}
-                            >
-                              <TargetIcon data-icon="inline-start" />
-                              锁定
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {(t.focusSeconds ?? 0) > 0 && (
+                                <Badge variant="secondary" className="tabular-nums">
+                                  {formatFocusDuration(t.focusSeconds ?? 0)}
+                                </Badge>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setFocusTaskId(String(t.id))}
+                              >
+                                <TargetIcon data-icon="inline-start" />
+                                锁定
+                              </Button>
+                            </div>
                           </div>
                         ))}
                     </CardContent>
@@ -1181,7 +1359,7 @@ export default function App() {
               <StatsView
                 tasks={tasks}
                 historyMap={historyMap}
-                onAdjustTaskMinutes={handleAdjustTaskMinutes}
+                onJumpToFocus={() => setActiveView("focus")}
               />
             )}
 
