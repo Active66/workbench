@@ -9,6 +9,10 @@ import {
   TimerIcon,
 } from "lucide-react"
 
+import {
+  getStageLabel,
+  resolvePetProgress,
+} from "@/components/CatPet"
 import { Progress } from "@/components/ui/progress"
 import {
   Sidebar,
@@ -32,9 +36,9 @@ interface AppSidebarProps {
   onSelectView: (view: ViewKey) => void
   undoneCount: number
   winCount: number
-  energyPoints: number
+  growthPoints: number
   quote: string
-  onRefreshQuote: () => void
+  onInteractPet: () => void
   theme: "light" | "dark"
   onThemeChange: (mode: "light" | "dark") => void
 }
@@ -57,14 +61,20 @@ export function AppSidebar({
   onSelectView,
   undoneCount,
   winCount,
-  energyPoints,
+  growthPoints,
   quote,
-  onRefreshQuote,
+  onInteractPet,
   theme,
   onThemeChange,
 }: AppSidebarProps) {
+  const petProg = resolvePetProgress(growthPoints)
+  const levelPct = Math.min(
+    100,
+    Math.round((petProg.levelProgressExp / petProg.nextLevelNeed) * 100)
+  )
+
   return (
-    <Sidebar collapsible="icon">
+    <Sidebar collapsible="icon" data-cat-ignore>
       <SidebarHeader className="p-3">
         <div className="flex items-center gap-2.5 px-1 py-1">
           <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-xs font-bold text-sidebar-primary-foreground">
@@ -115,22 +125,36 @@ export function AppSidebar({
       <SidebarFooter className="flex flex-col gap-2.5 p-3 group-data-[collapsible=icon]:hidden">
         <button
           type="button"
-          onClick={onRefreshQuote}
+          onClick={onInteractPet}
+          title="点击让桌面玩偶打招呼"
           className="flex flex-col gap-2 rounded-xl border bg-card p-3 text-left text-card-foreground transition-colors hover:border-ring"
         >
           <div className="flex items-center justify-between text-xs font-medium">
             <span className="flex items-center gap-1.5">
               <span className="size-2 rounded-full bg-sidebar-primary" />
-              陪伴在线
+              Lv.{petProg.level} · {getStageLabel(petProg.stage)}
             </span>
             <span className="text-muted-foreground tabular-nums">
-              {energyPoints} pts
+              成长值 {petProg.totalGrowth}
             </span>
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
             {quote}
           </p>
-          <Progress value={Math.min(100, energyPoints)} className="h-1.5" />
+          <div className="flex flex-col gap-1">
+            <Progress value={levelPct} className="h-1.5" />
+            <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
+              <span>本级 {petProg.levelProgressExp} / {petProg.nextLevelNeed}</span>
+              {petProg.nextStageTarget ? (
+                <span>
+                  距{petProg.nextStageTarget.label}差{" "}
+                  {petProg.nextStageTarget.remainPoints}
+                </span>
+              ) : (
+                <span>传奇主厨</span>
+              )}
+            </div>
+          </div>
         </button>
 
         <ToggleGroup

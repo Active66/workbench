@@ -183,7 +183,7 @@ export function FloatingStickyNotes({
   }
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-0 z-[9999]">
+    <div className="pointer-events-none fixed inset-0 z-[9999]" data-cat-ignore>
       {openNotes.map((note, idx) => (
         <div
           key={note.id}

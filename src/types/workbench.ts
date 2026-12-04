@@ -22,6 +22,15 @@ export interface TaskItem {
   date?: string // YYYY-MM-DD
   focusSeconds?: number // 番茄钟/专注计时器在该任务上真实记录的累计秒数
   completedTime?: string // HH:mm 完成打卡时刻
+  grantedGrowth?: number // 完成该任务时实际发放的成长值（用于取消勾选时精确退回）
+  pomoBonusCount?: number // 已发放过几次 25 分钟番茄专注加成
+}
+
+export interface DailyGrowthLedger {
+  date: string // YYYY-MM-DD
+  earnedToday: number // 当日已获取总成长值（温和软上限 160）
+  pomoBonusToday: number // 当日已获取番茄专注加成（上限 20）
+  allClearGranted: number // 当日全清奖已发放分值（0 或 1..15）
 }
 
 export interface CompletedTaskLog {

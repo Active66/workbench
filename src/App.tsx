@@ -23,6 +23,17 @@ import {
 
 import { AppSidebar } from "@/components/app-sidebar"
 import {
+  CatPet,
+  DAILY_ALL_CLEAR_BONUS,
+  DAILY_ALL_CLEAR_MIN_TASKS,
+  DAILY_GROWTH_SOFT_CAP,
+  DAILY_POMO_BONUS_CAP,
+  dispatchCatDebugAction,
+  POMO_BONUS_INTERVAL_SECS,
+  POMO_BONUS_POINTS,
+  TASK_GROWTH_REWARD,
+} from "@/components/CatPet"
+import {
   FloatingStickyNotes,
   type StickyNoteItem,
 } from "@/components/floating-sticky-notes"
@@ -74,6 +85,7 @@ import {
   PERSONA_REPLIES,
   VIEW_META,
   type ChatMessage,
+  type DailyGrowthLedger,
   type EnergyLevel,
   type HistoricalDayRecord,
   type MoodKey,
@@ -86,9 +98,9 @@ import {
 } from "@/types/workbench"
 
 const ENERGY_LABEL: Record<EnergyLevel, string> = {
-  deep: "深度烧脑",
-  easy: "常规顺手",
-  micro: "5分钟微事",
+  deep: "深度烧脑 +35",
+  easy: "常规顺手 +20",
+  micro: "5分钟微事 +10",
 }
 
 const GENTLE_REMINDERS = [
@@ -124,10 +136,28 @@ export default function App() {
     loadStored<number>("wb_energy", 30)
   )
 
-  // 任务状态
+  // 任务状态与完成任务所得玩偶成长值
   const [tasks, setTasks] = useState<TaskItem[]>(() =>
     loadStored<TaskItem[]>("wb_tasks", DEFAULT_TASKS)
   )
+  const [taskGrowthPoints, setTaskGrowthPoints] = useState<number>(() => {
+    const initialTasks = loadStored<TaskItem[]>("wb_tasks", DEFAULT_TASKS)
+    const fallbackGrowth = initialTasks
+      .filter((t) => t.done)
+      .reduce((sum, t) => sum + TASK_GROWTH_REWARD[t.energy], 0)
+    return loadStored<number>("wb_task_growth", fallbackGrowth)
+  })
+  const [dailyLedger, setDailyLedger] = useState<DailyGrowthLedger>(() => {
+    const today = formatLocalDate(new Date())
+    const saved = loadStored<DailyGrowthLedger | null>("wb_growth_ledger", null)
+    if (saved && saved.date === today) return saved
+    return {
+      date: today,
+      earnedToday: 0,
+      pomoBonusToday: 0,
+      allClearGranted: 0,
+    }
+  })
   const [taskInput, setTaskInput] = useState("")
   const [newTaskEnergy, setNewTaskEnergy] = useState<EnergyLevel>("easy")
   const [newTaskBucket, setNewTaskBucket] = useState<TaskBucket>("top")
@@ -207,6 +237,14 @@ export default function App() {
   }, [tasks])
 
   useEffect(() => {
+    localStorage.setItem("wb_task_growth", JSON.stringify(taskGrowthPoints))
+  }, [taskGrowthPoints])
+
+  useEffect(() => {
+    localStorage.setItem("wb_growth_ledger", JSON.stringify(dailyLedger))
+  }, [dailyLedger])
+
+  useEffect(() => {
     localStorage.setItem("wb_energy", JSON.stringify(energyPoints))
   }, [energyPoints])
 
@@ -261,6 +299,53 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [isRunning, timerMode, focusTaskId])
 
+  // 监听绑定任务的番茄钟累计时长：每满 25 分钟自动奖励 +10 成长值（每日专注加成上限 +20，受 160 每日总上限约束）
+  useEffect(() => {
+    if (focusTaskId === "free") return
+    const focused = tasks.find((t) => String(t.id) === focusTaskId)
+    if (!focused) return
+
+    const milestonesReached = Math.floor(
+      (focused.focusSeconds ?? 0) / POMO_BONUS_INTERVAL_SECS
+    )
+    const prevMilestones = focused.pomoBonusCount ?? 0
+    if (milestonesReached <= prevMilestones) return
+
+    // 先标记该任务的里程碑次数已结算，防止重复触发
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === focused.id ? { ...t, pomoBonusCount: milestonesReached } : t
+      )
+    )
+
+    const today = formatLocalDate(new Date())
+    const activeLedger =
+      dailyLedger.date === today
+        ? dailyLedger
+        : { date: today, earnedToday: 0, pomoBonusToday: 0, allClearGranted: 0 }
+
+    const canPomo = Math.max(
+      0,
+      DAILY_POMO_BONUS_CAP - activeLedger.pomoBonusToday
+    )
+    const canDaily = Math.max(
+      0,
+      DAILY_GROWTH_SOFT_CAP - activeLedger.earnedToday
+    )
+    const grant = Math.min(POMO_BONUS_POINTS, canPomo, canDaily)
+
+    if (grant > 0) {
+      setDailyLedger({
+        ...activeLedger,
+        earnedToday: activeLedger.earnedToday + grant,
+        pomoBonusToday: activeLedger.pomoBonusToday + grant,
+      })
+      setTaskGrowthPoints((pts) => pts + grant)
+      setEnergyPoints((pts) => pts + grant)
+      setQuote(`专注满 25 分钟！额外奖励玩偶 +${grant} 成长值 ✨`)
+    }
+  }, [tasks, focusTaskId, dailyLedger])
+
   const formatTime = (sec: number) => {
     const hrs = Math.floor(sec / 3600)
     const mins = Math.floor((sec % 3600) / 60)
@@ -295,25 +380,89 @@ export default function App() {
   }
 
   const handleToggleTask = (id: number) => {
-    setTasks((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item
-        const nextDone = !item.done
-        setEnergyPoints((pts) =>
-          nextDone ? pts + 15 : Math.max(0, pts - 15)
-        )
-        if (nextDone) {
-          setQuote(`已完成「${item.text.slice(0, 14)}」，耗时已同步至数据统计。`)
-        }
-        return {
-          ...item,
-          done: nextDone,
-          date: item.date ?? formatLocalDate(new Date()),
-          focusSeconds: item.focusSeconds ?? 0,
-          completedTime: nextDone ? formatNowHM() : undefined,
-        }
-      })
+    const target = tasks.find((t) => t.id === id)
+    if (!target) return
+
+    const today = formatLocalDate(new Date())
+    const nextDone = !target.done
+    const baseLedger: DailyGrowthLedger =
+      dailyLedger.date === today
+        ? dailyLedger
+        : { date: today, earnedToday: 0, pomoBonusToday: 0, allClearGranted: 0 }
+
+    let taskGrant = 0
+    let growthDelta = 0
+    let nextLedger = { ...baseLedger }
+
+    if (nextDone) {
+      const rawReward = TASK_GROWTH_REWARD[target.energy]
+      const remainCap = Math.max(
+        0,
+        DAILY_GROWTH_SOFT_CAP - nextLedger.earnedToday
+      )
+      taskGrant = Math.min(rawReward, remainCap)
+      nextLedger.earnedToday += taskGrant
+      growthDelta += taskGrant
+    } else {
+      const refund = target.grantedGrowth ?? TASK_GROWTH_REWARD[target.energy]
+      nextLedger.earnedToday = Math.max(0, nextLedger.earnedToday - refund)
+      growthDelta -= refund
+    }
+
+    const updatedTasks = tasks.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            done: nextDone,
+            date: item.date ?? today,
+            focusSeconds: item.focusSeconds ?? 0,
+            completedTime: nextDone ? formatNowHM() : undefined,
+            grantedGrowth: nextDone ? taskGrant : undefined,
+          }
+        : item
     )
+
+    // 检查「今日全清打卡奖」：当日任务 >= 3 项且 100% 完成时额外 +15 成长值 & +3 小饭团
+    const todayTasks = updatedTasks.filter((t) => (t.date ?? today) === today)
+    const isAllClear =
+      todayTasks.length >= DAILY_ALL_CLEAR_MIN_TASKS &&
+      todayTasks.every((t) => t.done)
+
+    if (isAllClear && nextLedger.allClearGranted === 0) {
+      const clearGrant = Math.min(
+        DAILY_ALL_CLEAR_BONUS,
+        Math.max(0, DAILY_GROWTH_SOFT_CAP - nextLedger.earnedToday)
+      )
+      nextLedger.earnedToday += clearGrant
+      nextLedger.allClearGranted = clearGrant
+      growthDelta += clearGrant
+      dispatchCatDebugAction({ type: "add_coins", amount: 3 })
+      setQuote(
+        `今日任务 100% 全清打卡达成！获得任务成长值并额外奖励 +${clearGrant} 成长值与 +3🍙！🎉`
+      )
+    } else if (!isAllClear && nextLedger.allClearGranted > 0) {
+      const revoke = nextLedger.allClearGranted
+      nextLedger.earnedToday = Math.max(0, nextLedger.earnedToday - revoke)
+      nextLedger.allClearGranted = 0
+      growthDelta -= revoke
+    } else if (nextDone) {
+      if (taskGrant > 0) {
+        setQuote(
+          `已完成「${target.text.slice(0, 14)}」，玩偶成长值 +${taskGrant}（今日累计 ${nextLedger.earnedToday}/${DAILY_GROWTH_SOFT_CAP}）！`
+        )
+      } else {
+        setQuote(
+          `已完成事项！今日玩偶成长值已达 ${DAILY_GROWTH_SOFT_CAP} 点上限，好好休息，明日继续积累 ✨`
+        )
+      }
+    }
+
+    setTasks(updatedTasks)
+    setDailyLedger(nextLedger)
+    if (growthDelta !== 0) {
+      setTaskGrowthPoints((pts) => Math.max(0, pts + growthDelta))
+      setEnergyPoints((pts) => Math.max(0, pts + growthDelta))
+    }
   }
 
   const handleStartTaskFocus = (taskId: number) => {
@@ -646,15 +795,16 @@ export default function App() {
           onSelectView={setActiveView}
           undoneCount={totalUndoneCount}
           winCount={wins.length}
-          energyPoints={energyPoints}
+          growthPoints={taskGrowthPoints}
           quote={quote}
-          onRefreshQuote={() =>
-            setQuote(
+          onInteractPet={() => {
+            const nextQuote =
               GENTLE_REMINDERS[
                 Math.floor(Math.random() * GENTLE_REMINDERS.length)
               ]
-            )
-          }
+            setQuote(nextQuote)
+            dispatchCatDebugAction({ type: "say", text: nextQuote })
+          }}
           theme={theme}
           onThemeChange={setTheme}
         />
@@ -813,14 +963,14 @@ export default function App() {
                         value={newTaskEnergy}
                         onValueChange={(v) => setNewTaskEnergy(v as EnergyLevel)}
                       >
-                        <SelectTrigger className="w-[136px]">
+                        <SelectTrigger className="w-[152px]">
                           <SelectValue placeholder="精力消耗" />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectGroup>
-                            <SelectItem value="easy">常规顺手</SelectItem>
-                            <SelectItem value="deep">深度烧脑</SelectItem>
-                            <SelectItem value="micro">5分钟微事</SelectItem>
+                            <SelectItem value="easy">常规顺手 (+20)</SelectItem>
+                            <SelectItem value="deep">深度烧脑 (+35)</SelectItem>
+                            <SelectItem value="micro">5分钟微事 (+10)</SelectItem>
                           </SelectGroup>
                         </SelectContent>
                       </Select>
@@ -1111,61 +1261,62 @@ export default function App() {
                       </ToggleGroupItem>
                     </ToggleGroup>
 
-                    {/* 自定义番茄钟时间设置栏 */}
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {[10, 15, 30, 45, 60, 90].map((preset) => (
-                        <Button
-                          key={preset}
-                          variant={
-                            timerMode === "custom" &&
-                            Number(customMinutes) === preset &&
-                            Number(customExtraSecs) === 0
-                              ? "secondary"
-                              : "ghost"
-                          }
-                          size="xs"
-                          onClick={() => handleApplyCustomTime(preset)}
-                        >
-                          {preset}分钟
-                        </Button>
-                      ))}
+                    {/* 自定义番茄钟时间设置栏：仅在「自定义倒计时」模式下显示 */}
+                    {timerMode === "custom" && (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {[10, 15, 30, 45, 60, 90].map((preset) => (
+                          <Button
+                            key={preset}
+                            variant={
+                              Number(customMinutes) === preset &&
+                              Number(customExtraSecs) === 0
+                                ? "secondary"
+                                : "ghost"
+                            }
+                            size="xs"
+                            onClick={() => handleApplyCustomTime(preset)}
+                          >
+                            {preset}分钟
+                          </Button>
+                        ))}
 
-                      <Separator orientation="vertical" className="h-4" />
+                        <Separator orientation="vertical" className="h-4" />
 
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <Input
-                          type="number"
-                          min={0}
-                          max={360}
-                          value={customMinutes}
-                          onChange={(e) => setCustomMinutes(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleApplyCustomTime()
-                          }}
-                          className="h-7 w-16 px-2 text-center text-xs tabular-nums"
-                        />
-                        <span className="text-muted-foreground">分</span>
-                        <Input
-                          type="number"
-                          min={0}
-                          max={59}
-                          value={customExtraSecs}
-                          onChange={(e) => setCustomExtraSecs(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleApplyCustomTime()
-                          }}
-                          className="h-7 w-14 px-2 text-center text-xs tabular-nums"
-                        />
-                        <span className="text-muted-foreground">秒</span>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => handleApplyCustomTime()}
-                        >
-                          应用时长
-                        </Button>
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={360}
+                            value={customMinutes}
+                            onChange={(e) => setCustomMinutes(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleApplyCustomTime()
+                            }}
+                            className="h-7 w-16 px-2 text-center text-xs tabular-nums"
+                          />
+                          <span className="text-muted-foreground">分</span>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={59}
+                            value={customExtraSecs}
+                            onChange={(e) => setCustomExtraSecs(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleApplyCustomTime()
+                            }}
+                            className="h-7 w-14 px-2 text-center text-xs tabular-nums"
+                          />
+                          <span className="text-muted-foreground">秒</span>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => handleApplyCustomTime()}
+                          >
+                            应用时长
+                          </Button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </CardHeader>
 
                   <CardContent className="flex flex-1 flex-col items-center justify-center gap-6 text-center">
@@ -1821,6 +1972,8 @@ export default function App() {
           </main>
         </SidebarInset>
       </SidebarProvider>
+
+      <CatPet growthPoints={taskGrowthPoints} />
 
       <FloatingStickyNotes
         notes={stickyNotes}
